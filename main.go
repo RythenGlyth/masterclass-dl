@@ -56,6 +56,13 @@ const (
 	ja3       = "771,4865-4866-4867-49195-49199-49196-49200-52393-52392-49171-49172-156-157-47-53,0-23-65281-10-11-35-16-5-13-18-51-45-43-27-17513,29-23-24,0"
 )
 
+// Audio-only download options (set via download flags).
+var (
+	audioOnly    bool
+	audioFormat  string // yt-dlp --audio-format value: m4a (remux, no re-encode), mp3, opus, ...
+	audioQuality string // yt-dlp --audio-quality value, e.g. "64K", "128K"; empty = yt-dlp default
+)
+
 func main() {
 	var datDir string
 	var debug bool
@@ -124,6 +131,13 @@ Supported URL formats:
 			if limit != 10 {
 				fmt.Printf("--limit=%d specified for category downloads\n", limit)
 			}
+			if audioOnly {
+				q := audioQuality
+				if q == "" {
+					q = "default"
+				}
+				fmt.Printf("--audio-only specified, downloading audio as .%s (quality: %s)\n", audioFormat, q)
+			}
 			fmt.Println()
 
 			for _, arg := range args {
@@ -153,6 +167,9 @@ Supported URL formats:
 	downloadCmd.Flags().BoolVar(&forceDownload, "force", false, "Re-download files even if they already exist")
 	downloadCmd.Flags().IntVarP(&concurrency, "concurrency", "c", 1, "Number of concurrent fragment downloads for yt-dlp")
 	downloadCmd.Flags().BoolVarP(&subsOnly, "subs-only", "s", false, "Download only subtitles (no video)")
+	downloadCmd.Flags().BoolVarP(&audioOnly, "audio-only", "a", false, "Download only the audio track (no video, no embedded subtitles)")
+	downloadCmd.Flags().StringVar(&audioFormat, "audio-format", "m4a", "Audio container/codec for --audio-only: m4a (remux, no re-encode), mp3, opus, aac, flac, wav")
+	downloadCmd.Flags().StringVar(&audioQuality, "audio-quality", "", "Audio bitrate for --audio-only when re-encoding (e.g. 64K, 96K, 128K); ignored for m4a remux")
 	downloadCmd.MarkFlagRequired("output")
 
 	var loginCmd = &cobra.Command{
@@ -1267,7 +1284,11 @@ func downloadCampTask(client *http.Client, profileUUID string, outputDir string,
 	} else {
 		baseFileName = fmt.Sprintf("%03d-%s", taskNum, sanitizeFilename(taskTitle))
 	}
-	outputFile := path.Join(outputDir, baseFileName+".mp4")
+	outputExt := "mp4"
+	if audioOnly {
+		outputExt = audioFormat
+	}
+	outputFile := path.Join(outputDir, baseFileName+"."+outputExt)
 
 	if !forceDownload {
 		if _, err := os.Stat(outputFile); err == nil {
@@ -1287,24 +1308,42 @@ func downloadCampTask(client *http.Client, profileUUID string, outputDir string,
 
 	fmt.Printf("Downloading task %d/%d: %s\n", taskNum, totalTasks, taskTitle)
 
-	ytdlArgs := []string{
-		streamURL,
-		"-o", outputFile,
-		"--no-warnings",
-		"--embed-subs",
-		"--all-subs",
-		"--merge-output-format", "mp4",
-		"-f", "bestvideo+bestaudio/best",
-		"--concurrent-fragments", fmt.Sprintf("%d", concurrency),
-		"--add-metadata",
+	var ytdlArgs []string
+	if audioOnly {
+		ytdlArgs = []string{
+			streamURL,
+			// Let yt-dlp pick the intermediate extension; the final file is base.<audioFormat>
+			"-o", path.Join(outputDir, baseFileName+".%(ext)s"),
+			"--no-warnings",
+			"--continue",
+			"-f", "bestaudio/best",
+			"-x", "--audio-format", audioFormat,
+			"--concurrent-fragments", fmt.Sprintf("%d", concurrency),
+			"--add-metadata",
+		}
+		if audioQuality != "" {
+			ytdlArgs = append(ytdlArgs, "--audio-quality", audioQuality)
+		}
+	} else {
+		ytdlArgs = []string{
+			streamURL,
+			"-o", outputFile,
+			"--no-warnings",
+			"--embed-subs",
+			"--all-subs",
+			"--merge-output-format", "mp4",
+			"-f", "bestvideo+bestaudio/best",
+			"--concurrent-fragments", fmt.Sprintf("%d", concurrency),
+			"--add-metadata",
+		}
+		for _, track := range textTracks {
+			if track.Src != "" {
+				ytdlArgs = append(ytdlArgs, "--sub-lang", track.SrcLang)
+			}
+		}
 	}
 	if !forceDownload {
 		ytdlArgs = append(ytdlArgs, "--no-overwrites")
-	}
-	for _, track := range textTracks {
-		if track.Src != "" {
-			ytdlArgs = append(ytdlArgs, "--sub-lang", track.SrcLang)
-		}
 	}
 
 	ytdlCmd := exec.Command(ytdlExec, ytdlArgs...)
@@ -1990,12 +2029,16 @@ func downloadChapterVideo(cycleclient cycletls.CycleTLS, client *http.Client, pr
 		// Default format: 001-Title.mp4
 		baseFileName = fmt.Sprintf("%03d-%s", chapter.Number, sanitizeFilename(chapter.Title))
 	}
-	outputFile := path.Join(outputDir, baseFileName+".mp4")
+	outputExt := "mp4"
+	if audioOnly {
+		outputExt = audioFormat
+	}
+	outputFile := path.Join(outputDir, baseFileName+"."+outputExt)
 
 	// Check if output file already exists (skip unless --force)
 	if !forceDownload {
 		if _, err := os.Stat(outputFile); err == nil {
-			fmt.Printf("Skipping %s (already exists)\n", baseFileName+".mp4")
+			fmt.Printf("Skipping %s (already exists)\n", baseFileName+"."+outputExt)
 			return false, nil
 		}
 	}
@@ -2039,15 +2082,33 @@ func downloadChapterVideo(cycleclient cycletls.CycleTLS, client *http.Client, pr
 	)
 
 	// Build yt-dlp command with metadata embedding
-	args := []string{
-		"--continue",
-		"--embed-subs", "--all-subs",
-		"--embed-metadata",
-		"-f", "bestvideo+bestaudio",
-		"-N", fmt.Sprintf("%d", concurrency),
-		"--postprocessor-args", metadataArgs,
-		chapterMetadata.Sources[0].Src,
-		"-o", outputFile,
+	var args []string
+	if audioOnly {
+		args = []string{
+			"--continue",
+			"--embed-metadata",
+			"-f", "bestaudio/best",
+			"-x", "--audio-format", audioFormat,
+			"-N", fmt.Sprintf("%d", concurrency),
+			"--postprocessor-args", metadataArgs,
+			chapterMetadata.Sources[0].Src,
+			// Let yt-dlp pick the intermediate extension; the final file is base.<audioFormat>
+			"-o", path.Join(outputDir, baseFileName+".%(ext)s"),
+		}
+		if audioQuality != "" {
+			args = append(args, "--audio-quality", audioQuality)
+		}
+	} else {
+		args = []string{
+			"--continue",
+			"--embed-subs", "--all-subs",
+			"--embed-metadata",
+			"-f", "bestvideo+bestaudio",
+			"-N", fmt.Sprintf("%d", concurrency),
+			"--postprocessor-args", metadataArgs,
+			chapterMetadata.Sources[0].Src,
+			"-o", outputFile,
+		}
 	}
 
 	cmd := exec.Command(ytdlExec, args...)
