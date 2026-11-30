@@ -9,6 +9,7 @@ A command line tool to download masterclass.com classes.
 - **Plex-ready output** - Poster (`poster.jpg`) and fanart (`fanart.jpg`) images for media servers
 - **Embedded subtitles** - 10+ languages automatically embedded in videos
 - **Subtitles-only mode** - Download just subtitles without video files
+- **Audio-only mode** - Download just the audio track (`--audio-only`), optionally re-encoded to a smaller bitrate
 - **PDF workbooks** - Class guides and supplementary materials
 - **Flexible options** - Control what gets downloaded with `--pdfs`, `--posters`, `--limit`
 - **SSO support** - Login via Safari session for Google/Apple/company SSO accounts (macOS)
@@ -98,6 +99,9 @@ masterclass-dl download -o ./downloads --limit 0 "https://www.masterclass.com/ho
 | `--write-nfo` | | false | Generate NFO metadata files alongside downloads |
 | `--metadata-only` | | false | Download only metadata (no videos or PDFs) |
 | `--subs-only` | `-s` | false | Download only subtitles (no video) |
+| `--audio-only` | `-a` | false | Download only the audio track (no video, no embedded subtitles) |
+| `--audio-format` | | m4a | Audio format for `--audio-only`: `m4a` (remux, no re-encode), `mp3`, `opus`, `aac`, `flac`, `wav` |
+| `--audio-quality` | | | Bitrate when re-encoding with `--audio-only` (e.g. `64K`, `128K`); ignored for `m4a` |
 | `--force` | | false | Force re-download and overwrite existing files |
 | `--concurrency` | | 1 | Number of concurrent downloads to run |
 
@@ -115,6 +119,12 @@ masterclass-dl download -o ./downloads --posters=false "https://www.masterclass.
 
 # Download subtitles only (no video)
 masterclass-dl download -o ./downloads --subs-only "https://www.masterclass.com/classes/gordon-ramsay-teaches-cooking"
+
+# Download audio only (original AAC track, no re-encoding) -> 001-Introduction.m4a
+masterclass-dl download -o ./downloads --audio-only "https://www.masterclass.com/classes/gordon-ramsay-teaches-cooking"
+
+# Download audio only, re-encoded to 64 kbit/s MP3 to save space
+masterclass-dl download -o ./downloads --audio-only --audio-format mp3 --audio-quality 64K "https://www.masterclass.com/classes/gordon-ramsay-teaches-cooking"
 
 # Download first 5 classes from a category
 masterclass-dl download -o ./downloads --limit 5 "https://www.masterclass.com/homepage/science-and-tech"
