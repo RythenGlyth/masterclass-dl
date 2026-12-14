@@ -330,16 +330,19 @@ func login(client *http.Client, datDir string, email string, password string, de
 		cycleclient.Close()
 	}()
 
+	return loginWithRequester(client, datDir, email, password, debug, cycleclient.Do)
+}
+
+func loginWithRequester(client *http.Client, datDir, email, password string, debug bool, request func(string, cycletls.Options, string) (cycletls.Response, error)) error {
 	if debug {
-		fmt.Printf("Attempting login with email: %s\n", email)
-		fmt.Printf("Password length: %d characters\n", len(password))
+		fmt.Println("Attempting login...")
 	}
 
 	// First, visit the home page to establish session (required for login to work)
 	if debug {
 		fmt.Println("Visiting home page...")
 	}
-	homePageResp, err := cycleclient.Do("https://www.masterclass.com/", cycletls.Options{
+	homePageResp, err := request("https://www.masterclass.com/", cycletls.Options{
 		Body:      "",
 		Ja3:       ja3,
 		UserAgent: userAgent,
@@ -361,7 +364,7 @@ func login(client *http.Client, datDir string, email string, password string, de
 	if debug {
 		fmt.Println("Visiting login page...")
 	}
-	loginPageResp, err := cycleclient.Do("https://www.masterclass.com/auth/login", cycletls.Options{
+	loginPageResp, err := request("https://www.masterclass.com/auth/login", cycletls.Options{
 		Body:      "",
 		Ja3:       ja3,
 		UserAgent: userAgent,
@@ -397,7 +400,7 @@ func login(client *http.Client, datDir string, email string, password string, de
 	if debug {
 		fmt.Println("Getting CSRF token...")
 	}
-	csrfResp, err := cycleclient.Do("https://www.masterclass.com/api/v2/csrf-token", cycletls.Options{
+	csrfResp, err := request("https://www.masterclass.com/api/v2/csrf-token", cycletls.Options{
 		Body: "",
 		Ja3:  ja3,
 		Headers: map[string]string{
@@ -409,7 +412,7 @@ func login(client *http.Client, datDir string, email string, password string, de
 		return fmt.Errorf("failed to get CSRF token: %v", err)
 	}
 	if csrfResp.Status != 200 {
-		return fmt.Errorf("failed to get CSRF token: status=%d, body=%s", csrfResp.Status, csrfResp.Body)
+		return fmt.Errorf("failed to get CSRF token: status=%d", csrfResp.Status)
 	}
 
 	var csrfResponse CSRFResponse
@@ -418,7 +421,7 @@ func login(client *http.Client, datDir string, email string, password string, de
 		return fmt.Errorf("failed to parse CSRF response: %v", err)
 	}
 	if csrfResponse.Param == "" || csrfResponse.Token == "" || csrfResponse.Param != "authenticity_token" {
-		return fmt.Errorf("invalid CSRF token response: param=%s, token=%s", csrfResponse.Param, csrfResponse.Token)
+		return fmt.Errorf("invalid CSRF token response")
 	}
 
 	// Update cookies from CSRF response
@@ -455,12 +458,10 @@ func login(client *http.Client, datDir string, email string, password string, de
 
 	if debug {
 		fmt.Println("Logging in...")
-		fmt.Printf("Form data: %s\n", data.Encode())
-		fmt.Printf("CSRF token (header only): %s\n", csrfResponse.Token)
 	}
 
 	// Perform login - headers must match browser (cors, not navigate!)
-	loginResp, err := cycleclient.Do("https://www.masterclass.com/auth/identity/callback", cycletls.Options{
+	loginResp, err := request("https://www.masterclass.com/auth/identity/callback", cycletls.Options{
 		Body:      data.Encode(),
 		Ja3:       ja3,
 		UserAgent: userAgent,
@@ -492,7 +493,7 @@ func login(client *http.Client, datDir string, email string, password string, de
 
 	// Accept 200 or 302 (redirect) as success
 	if loginResp.Status != 200 && loginResp.Status != 302 {
-		return fmt.Errorf("failed to login: status=%d, body=%s", loginResp.Status, loginResp.Body)
+		return fmt.Errorf("failed to login: status=%d", loginResp.Status)
 	}
 
 	if debug {
@@ -513,13 +514,6 @@ func login(client *http.Client, datDir string, email string, password string, de
 		fmt.Printf("Number of cookies in login response: %d\n", len(loginResp.Cookies))
 	}
 	for _, cookie := range loginResp.Cookies {
-		if debug {
-			valuePreview := cookie.Value
-			if len(valuePreview) > 50 {
-				valuePreview = valuePreview[:50] + "..."
-			}
-			fmt.Printf("  Cookie: %s = %s (len: %d)\n", cookie.Name, valuePreview, len(cookie.Value))
-		}
 		if cookie.Name == "_mc_session" && len(cookie.Value) > 100 {
 			hasSessionCookie = true
 			if debug {
@@ -529,18 +523,6 @@ func login(client *http.Client, datDir string, email string, password string, de
 	}
 
 	if !hasSessionCookie {
-		// Print more of the HTML body to see what page we actually got
-		preview := loginResp.Body
-		if len(preview) > 3000 {
-			preview = preview[:3000]
-		}
-		if strings.Contains(preview, "<title>") {
-			titleStart := strings.Index(preview, "<title>") + 7
-			titleEnd := strings.Index(preview, "</title>")
-			if titleEnd > titleStart {
-				fmt.Printf("Page title: %s\n", preview[titleStart:titleEnd])
-			}
-		}
 		return fmt.Errorf("login failed - no valid session cookie received")
 	}
 
@@ -615,9 +597,6 @@ func login(client *http.Client, datDir string, email string, password string, de
 
 	if debug {
 		fmt.Printf("Saving %d cookies to jar\n", len(cookies))
-		for _, c := range cookies {
-			fmt.Printf("  - %s (domain: %s, value length: %d)\n", c.Name, c.Domain, len(c.Value))
-		}
 	}
 	// Set cookies on both URLs to ensure they're available for all subdomains
 	client.Jar.SetCookies(masterclassURL, cookies)
@@ -665,8 +644,7 @@ func login(client *http.Client, datDir string, email string, password string, de
 	}
 
 	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("failed to get profiles: status=%d, body=%s", resp.StatusCode, string(body))
+		return fmt.Errorf("failed to get profiles: status=%d", resp.StatusCode)
 	}
 
 	var profiles []ProfileResponse
@@ -2581,10 +2559,9 @@ func safariLogin(client *http.Client, datDir string) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("profiles API returned %d: %s\n\n"+
+		return fmt.Errorf("profiles API returned %d\n\n"+
 			"Your session may have expired — reload masterclass.com in Safari and try again",
-			resp.StatusCode, string(body))
+			resp.StatusCode)
 	}
 
 	var profiles []ProfileResponse
